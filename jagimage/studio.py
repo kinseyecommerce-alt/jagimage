@@ -894,6 +894,9 @@ class Batch:
             return self.counts
         if stage != "bases":  # an earlier run's "complete" no longer holds while this one makes photos
             (self.root / "_complete").unlink(missing_ok=True)
+        if not self.spec.base_from:  # nor its models' "finished": their base photos must stay while this run uses them
+            for m in self.spec.model_numbers():
+                (self.model_dir(m) / MODEL_DONE).unlink(missing_ok=True)
         if self.spec.base_from:  # a twin only recolours the base photos of its source batch
             stage = "recolor"
         if stage == "qc":  # the QC agent looks at the bases already made; rejected ones are made again

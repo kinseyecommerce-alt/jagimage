@@ -500,3 +500,15 @@ def test_a_new_ai_photo_waits_while_the_disk_is_nearly_full(tmp_path, shop_colou
     threading.Timer(0.3, b.stop.set).start()  # the person stops the run while it waits
     b.run_model(1)
     assert not calls and any(e["kind"] == "waiting" for e in events)  # nothing made (or paid for) on a full disk
+
+
+def test_a_new_run_clears_its_models_old_finished_marks(tmp_path, shop_colours):
+    """An earlier run's 'finished' mark let the Drive sync take a model's base photos while a new batch-mode run
+    still needed them as references."""
+    sp = studio.Spec(category="Kids_Boys", top="HalfSleeveTee", bottom="Shorts", fabric="PureCotton", models=1,
+                     colour_pairs=[["Red", "Red"]], poses=["front_main"], one_base=True, keep_png=False)
+    b = studio.Batch(sp, out=tmp_path, generate=fake_generate, workers=1)
+    b.model_dir(1).mkdir(parents=True)
+    (b.model_dir(1) / studio.MODEL_DONE).write_text("{}")
+    b.run("bases")
+    assert not (b.model_dir(1) / studio.MODEL_DONE).exists()
