@@ -783,3 +783,47 @@ def test_photo_clean_removes_pngs_whose_jpg_is_made_and_shrinks_faces(tmp_path):
     assert not (root / "m0001" / "Red__Red" / "front_main.png").exists() and not (root / "m0001" / "Red__Red" / "back.png").exists()
     assert (root / "m0001" / "_base" / "light-light" / "front_main.png").exists()  # base photos stay
     assert max(Image.open(tmp_path / "_faces" / "Kids_Boys" / "m0001.png").size) == studio.FACE_SIDE
+
+
+def test_job_queue_runs_jobs_one_after_another_and_retries_and_pauses(tmp_path):
+    from types import SimpleNamespace
+
+    from jagimage.server import JobQueue
+
+    started = []
+
+    class FakeJob:
+        def __init__(self, body):
+            self.id, self.body, self.finished, self.error = f"j{len(started)}", body, None, None
+            self.batches = [SimpleNamespace(fatal=None)]
+
+    class FakeApp:
+        jobs = {}
+
+        def start(self, body):
+            job = FakeJob(body)
+            started.append(job)
+            self.jobs[job.id] = job
+            return job
+
+    app = FakeApp()
+    q = JobQueue(app, tmp_path / "q.json")
+    q.set([{"category": "Kids_Girls", "first_model": 1}, {"category": "Kids_Boys", "first_model": 1}])
+    q.tick()
+    assert len(started) == 1 and q.status()["waiting"] == 2
+    q.tick()
+    assert len(started) == 1  # still running: nothing new
+    started[0].finished, started[0].error = 1, "FileNotFoundError: x"
+    q.tick()
+    assert len(started) == 2 and started[1].body["category"] == "Kids_Girls"  # tried again
+    started[1].finished = 1
+    q.tick()
+    assert started[2].body["category"] == "Kids_Boys" and q.status()["done"] == 1
+    # a restart: the queue on disk starts the job that was running again
+    q2 = JobQueue(app, tmp_path / "q.json")
+    app.jobs.clear()
+    q2.tick()
+    assert started[3].body["category"] == "Kids_Boys"
+    started[3].stopped, started[3].finished = True, 1
+    q2.tick()
+    assert q2.status()["paused"] and len(started) == 4  # a person's stop pauses the queue

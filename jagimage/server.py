@@ -248,6 +248,7 @@ class Job:
         self.finished = time.time()
 
     def stop(self):
+        self.stopped = True  # by a person: a job queue waits instead of going on
         for b in self.batches:
             b.stop.set()
 
@@ -394,11 +395,92 @@ class AgentRun:
                 "engine": (self.switched or {}).get("provider") or (self.bodies[0].get("provider") if self.bodies else None)}
 
 
+class JobQueue:
+    """Jobs (request bodies, as POST /api/jobs takes) run one after another on the server, kept on disk so the
+    list goes on after a restart: the job that was running is started again (photos already made are skipped).
+    A job that ends with an error is tried again up to 3 times; an account problem (no credits) or a person's
+    Stop pauses the queue."""
+
+    TRIES = 3
+
+    def __init__(self, app, path: Path):
+        self.app, self.path = app, Path(path)
+        self.current, self.paused, self.note = None, False, ""
+        self.lock = threading.Lock()
+
+    def load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {"bodies": [], "tries": 0, "done": 0}
+
+    def save(self, q: dict):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(q, indent=1))
+        tmp.replace(self.path)
+
+    def set(self, bodies: list) -> dict:
+        with self.lock:
+            self.save({"bodies": [dict(b) for b in bodies if isinstance(b, dict)], "tries": 0, "done": 0})
+            self.paused, self.note = False, ""
+        return self.status()
+
+    def status(self) -> dict:
+        q = self.load()
+        return {"waiting": len(q["bodies"]), "done": q.get("done", 0), "current": self.current, "paused": self.paused,
+                "note": self.note, "next": [{k: b.get(k) for k in ("category", "first_model", "models", "top")}
+                                            for b in q["bodies"][:12]]}
+
+    def tick(self):
+        """Called every minute: start the next job when none is running, and move on when one has finished."""
+        with self.lock:
+            q = self.load()
+            if not q["bodies"] or self.paused:
+                return
+            job = self.app.jobs.get(self.current) if self.current else None
+            if job is not None and job.finished is None:
+                return  # still going
+            if any(j.finished is None for j in self.app.jobs.values()):
+                return  # someone else's job is running
+            if job is not None:  # it ended
+                fatal = next((b.fatal for b in job.batches if b.fatal), None)
+                if getattr(job, "stopped", False) or fatal:
+                    self.paused, self.note = True, ("stopped by a person" if not fatal else f"paused: {fatal}")[:300]
+                    self.current = None
+                    return
+                if job.error and q.get("tries", 0) + 1 < self.TRIES:
+                    q["tries"] = q.get("tries", 0) + 1
+                    self.note = f"trying again after: {job.error}"[:300]
+                else:
+                    q["bodies"].pop(0)
+                    q["done"], q["tries"] = q.get("done", 0) + 1, 0
+                    self.note = f"skipped after {self.TRIES} tries: {job.error}"[:300] if job.error else ""
+                self.save(q)
+                self.current = None
+                if not q["bodies"]:
+                    return
+            try:
+                started = self.app.start(dict(q["bodies"][0]))
+                self.current = started.id
+            except Exception as exc:  # e.g. a clash: shown, tried again next minute
+                self.note = f"couldn't start: {exc}"[:300]
+
+    def run_forever(self):
+        while True:
+            try:
+                self.tick()
+            except Exception as exc:
+                self.note = f"{type(exc).__name__}: {exc}"[:300]
+            time.sleep(60)
+
+
 class Studio:
     def __init__(self, out="output/studio", engine=default_engine, workers=4, keys_file=None, cloud=None):
         self.out, self.engine, self.workers = out, engine, workers
         self.cloud = cloud  # server version: login, Google Drive upload, agent (see cloud.py)
         self.agent_runs = {}
+        self.queue = None  # the server's job queue (website version)
         self.keys_file = Path(keys_file) if keys_file else None  # desktop app: remembered API keys
         self.colours_file = Path(out).resolve().parent / "jag-data" / "colours.json"  # the shop's own colour lists
         self.jobs = {}
@@ -1175,6 +1257,8 @@ def make_handler(app: Studio):
                     return self._json(app.dashboard())
                 if parts == ["api", "jobs"]:
                     return self._json({"jobs": [j.status() for j in app.jobs.values()], "folders": app.folders()})
+                if parts == ["api", "jobs", "queue"] and app.queue is not None:
+                    return self._json(app.queue.status())
                 if len(parts) == 3 and parts[:2] == ["api", "jobs"]:
                     job = app.jobs.get(parts[2])
                     return self._json(job.status()) if job else self._json({"error": "no such job"}, 404)
@@ -1402,6 +1486,11 @@ def make_handler(app: Studio):
                     # Dashboard: recolour a whole batch again with the latest recolouring (no AI)
                     spec = json.loads((app.batch_for(unquote(parts[2])).root / "spec.json").read_text())
                     return self._json(app.start({**spec, "stage": "redo", "same_models": True}).status())
+                if parts == ["api", "jobs", "queue"] and app.queue is not None:  # the jobs to run one after another
+                    self._admin()
+                    app.queue.set(body.get("bodies") or [])
+                    app.queue.tick()
+                    return self._json(app.queue.status())
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "stop":
                     job = app.jobs.get(parts[2])
                     if not job:
@@ -1459,4 +1548,6 @@ def serve(host="127.0.0.1", port=8765, out="output/studio", workers=4, engine=de
         app.colours_file = app.cloud.data / "colours.json"
         load_keys(app.keys_file)
         app.cloud.sync.start()
+        app.queue = JobQueue(app, app.cloud.data / "job_queue.json")
+        threading.Thread(target=app.queue.run_forever, daemon=True, name="job-queue").start()
     return app, httpd
