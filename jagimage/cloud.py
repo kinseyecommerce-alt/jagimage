@@ -473,6 +473,7 @@ class DriveSync:
         self.status = {"uploaded": 0, "pending": 0, "freed": 0, "last_error": None, "last_run": None}
         self.wake = threading.Event()
         self.lock = threading.Lock()
+        self.on_broken = None  # called with (batch folder, key, info) for a half-written JPG (repair.Repairs.add_local)
 
     @staticmethod
     def _batch(root: Path):
@@ -580,6 +581,11 @@ class DriveSync:
                         return row, ("fail", f"{root.name}/{key}: {type(exc).__name__}: {exc}"[:400])
                     # a photo half-written (e.g. the disk was full): it goes, so the next run makes it again
                     Path(jpg).unlink(missing_ok=True)
+                    if self.on_broken:  # made again by itself (repair.Repairs), not only when its batch runs again
+                        try:
+                            self.on_broken(root, key, info)
+                        except Exception:
+                            pass
                     return row, ("skip", f"broken photo removed, made again next run: {root.name}/{key}"[:300])
                 except Exception as exc:  # network, quota, revoked access: try again next round
                     return row, ("fail", f"{root.name}/{key}: {type(exc).__name__}: {exc}"[:400])

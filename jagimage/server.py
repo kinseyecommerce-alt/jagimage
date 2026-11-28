@@ -836,6 +836,9 @@ def make_handler(app: Studio):
             if parts == ["api", "white"]:  # the white-background jobs of this session, newest first
                 jobs = sorted((j.status() for j in c.white_jobs.values()), key=lambda j: (not j["running"], j["elapsed"]))
                 return self._json({"jobs": jobs, "waiting": c.white_queue.paths()})
+            if parts == ["api", "repairs"]:  # damaged photos being made again
+                rep = getattr(app, "repairs", None)
+                return self._json(rep.status() if rep else {"waiting": [], "working": [], "done": [], "failed": []})
             if parts == ["api", "shop"]:
                 return self._json(c.shop())
             if parts == ["api", "printruns"]:
@@ -1044,6 +1047,14 @@ def make_handler(app: Studio):
                 paths = [p for p in re.split(r"[;\n]+", str(body.get("path") or "")) if p.strip()]
                 job = c.white_queue.start(paths, limit=body.get("limit") or 0)
                 return self._json(job.status())
+            if parts == ["api", "repairs"]:  # admin: photos on Drive to make again, by path under the photos folder
+                self._admin()
+                rep = getattr(app, "repairs", None)
+                if rep is None:
+                    raise ValueError("Repairs run in the website version")
+                files = body.get("files") or []
+                added = [f for f in (files if isinstance(files, list) else [files]) if rep.add_drive(f, "added by hand")]
+                return self._json({"added": added, **rep.status()})
             if len(parts) == 4 and parts[:2] == ["api", "white"] and parts[3] == "stop":
                 job = c.white_jobs.get(parts[2])
                 if not job:
@@ -1550,4 +1561,10 @@ def serve(host="127.0.0.1", port=8765, out="output/studio", workers=4, engine=de
         app.cloud.sync.start()
         app.queue = JobQueue(app, app.cloud.data / "job_queue.json")
         threading.Thread(target=app.queue.run_forever, daemon=True, name="job-queue").start()
+        from .repair import Repairs  # damaged photos made again by themselves
+
+        app.repairs = Repairs(app, app.cloud.data, white_queue=app.cloud.white_queue, wake_sync=app.cloud.sync.wake.set)
+        app.cloud.white_queue.on_broken = app.repairs.add_drive
+        app.cloud.sync.on_broken = app.repairs.add_local
+        threading.Thread(target=app.repairs.run_forever, daemon=True, name="repairs").start()
     return app, httpd

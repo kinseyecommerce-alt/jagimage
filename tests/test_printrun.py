@@ -678,7 +678,7 @@ def test_white_queue_does_folders_in_turn_and_survives_a_restart(tmp_path, monke
     started = []
 
     class FakeJob:
-        def __init__(self, drive, path, data, limit=0, on_done=None):
+        def __init__(self, drive, path, data, limit=0, on_done=None, on_broken=None):
             self.path, self.on_done, self.finished, self.stage = path, on_done, None, "starting"
             self.id = str(len(started))
             started.append("/".join(path))
