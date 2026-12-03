@@ -609,6 +609,13 @@ class DriveSync:
                     if failed:
                         break
             self.status["last_error"] = failed or skipped
+            # every batch, not only those that sent a photo this round: a JPG whose files all reached Drive in
+            # an earlier round (or before a restart) must not stay on the disk, nor hold its base photos there
+            for spec_file in Path(self.out_dir()).glob("*/spec.json"):
+                try:
+                    self.status["freed"] += self._free(spec_file.parent)
+                except (OSError, ValueError):
+                    pass
             self._archive_bases(todo)
             return sent
 

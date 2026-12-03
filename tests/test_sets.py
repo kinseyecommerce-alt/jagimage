@@ -512,3 +512,32 @@ def test_a_new_run_clears_its_models_old_finished_marks(tmp_path, shop_colours):
     (b.model_dir(1) / studio.MODEL_DONE).write_text("{}")
     b.run("bases")
     assert not (b.model_dir(1) / studio.MODEL_DONE).exists()
+
+
+def test_a_photo_already_on_drive_leaves_the_server_in_a_later_round(tmp_path, shop_colours):
+    """A JPG whose files all reached Drive earlier, but that was still on the disk (it was not freed in the round
+    that sent it, e.g. a restart), goes in the next round even when nothing else is sent."""
+    from PIL import Image
+
+    from jagimage.cloud import DriveSync
+
+    class FakeDrive:
+        connected = True
+
+        def upload(self, local, parts, name):
+            pass
+
+    sp = studio.Spec(category="Kids_Boys", top="HalfSleeveTee", bottom="Shorts", fabric="CottonMix", models=1,
+                     colour_pairs=[["Red", "Red"]], poses=["front_main"], one_base=True, keep_png=False,
+                     drive_layout="catalogue", free_after_upload=True)
+    b = studio.Batch(sp, out=tmp_path, generate=fake_generate, workers=1)
+    b.run()
+    sync = DriveSync(FakeDrive(), lambda: str(tmp_path))
+    sync.run_once()
+    root = tmp_path / sp.name
+    # put a finished JPG back, as if it had stayed on the server although Drive has all its files
+    rel = (root / "_freed.txt").read_text().splitlines()[0]
+    Image.new("RGB", (2000, 2000)).save(root / rel)
+    assert (root / rel).exists()
+    sync.run_once()
+    assert not (root / rel).exists()
