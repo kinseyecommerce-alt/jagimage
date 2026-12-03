@@ -460,9 +460,15 @@ class JobQueue:
                 self.current = None
                 if not q["bodies"]:
                     return
+            rep = getattr(self.app, "repairs", None)
+            if rep is not None and rep.status()["waiting"]:
+                self.note = "waiting for photos being made again (repairs)"
+                return  # a few photos to make again go first: they are quick, and they free the disk
             try:
                 started = self.app.start(dict(q["bodies"][0]))
                 self.current = started.id
+                if self.note.startswith("waiting for photos"):
+                    self.note = ""
             except Exception as exc:  # e.g. a clash: shown, tried again next minute
                 self.note = f"couldn't start: {exc}"[:300]
 

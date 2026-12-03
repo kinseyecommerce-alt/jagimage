@@ -131,6 +131,7 @@ WHITE_TOP_BOTTOM = "Black"  # bottoms aren't made in white: a white top is paire
 ARCHIVED = ".archived"  # next to a base photo moved to Google Drive (kinseymodels2026/_bases/...) to free the disk
 MODEL_DONE = "_finished.json"  # in a model's folder: all its photos (every fabric) are made; its bases may go to Drive
 _TWIN_LOCK = threading.Lock()
+QC_LOCK = threading.Lock()  # each colour pair's qc.json is read, changed and written back
 MIN_FREE_BYTES = 500_000_000  # a new AI photo waits while less than this is free on the disk
 DISK_WAIT_S = 30
 FACE_SIDE = 1280  # px: a model's saved face (its first front), the reference for its other top styles
@@ -1656,9 +1657,10 @@ class Batch:
         if spec.canvas:
             fit_canvas(out, *spec.canvas).save(path.with_name(f"{pose}_{spec.canvas[0]}x{spec.canvas[1]}.jpg"), quality=95)
         qc_path = path.parent / "qc.json"
-        rows = json.loads(qc_path.read_text()) if qc_path.exists() else {}
-        rows[pose] = qc
-        write_qc(qc_path, rows)
+        with QC_LOCK:  # front and back of one colour pair may finish at once: neither record may be lost
+            rows = json.loads(qc_path.read_text()) if qc_path.exists() else {}
+            rows[pose] = qc
+            write_qc(qc_path, rows)
         marks = path.with_name(f"{pose}_qc.jpg")  # where the problems are, for the dashboard
         if problems:
             self._qc_marks(out, check, marks)

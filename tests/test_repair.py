@@ -139,3 +139,47 @@ def test_white_queue_add_appends_while_a_job_runs(tmp_path):
     q.add("Pure Cotton/Girls/Navy/Co-ords/Full sleeve set")
     q.add("Cotton Mix/Girls")
     assert q.paths() == ["Cotton Mix/Girls", "Pure Cotton/Girls/Navy/Co-ords/Full sleeve set"]
+
+
+def test_a_photo_whose_qc_record_was_lost_is_handed_to_the_repairs(tmp_path):
+    import os
+    import time
+
+    from PIL import Image
+
+    from jagimage.cloud import ORPHAN_AGE, DriveSync
+
+    spec = girls_spec(qc_agent=True)
+    root = tmp_path / spec.name
+    root.mkdir()
+    (root / "spec.json").write_text(json.dumps(studio.asdict(spec)))
+    pair = root / "m0178" / "Navy__Navy"
+    pair.mkdir(parents=True)
+    for pose in ("front_main", "back"):
+        Image.new("RGB", (20, 20)).save(pair / f"{pose}_2000x2000.jpg")
+    (pair / "qc.json").write_text(json.dumps({"front_main": {"check": {"passed": True}}}))  # the back's record is lost
+    got = []
+    sync = DriveSync(SimpleNamespace(connected=True), lambda: str(tmp_path))
+    sync.on_broken = lambda root, key, info, why: got.append((key, why))
+    sync.pending()
+    assert not sync.orphans  # just made: its record may still be on its way
+    old = time.time() - ORPHAN_AGE - 10
+    os.utime(pair / "back_2000x2000.jpg", (old, old))
+    rows = sync.pending()
+    assert [k for _, k, _ in sync.orphans] == ["m0178/Navy__Navy/back_2000x2000.jpg#set"]
+    assert all("back" not in k for _, k, _, _ in rows)  # never sent unchecked
+
+
+def test_the_job_queue_lets_waiting_repairs_go_first(tmp_path):
+    from jagimage.server import JobQueue
+
+    started = []
+    app = SimpleNamespace(jobs={}, start=lambda body: started.append(body) or SimpleNamespace(id="x", finished=None),
+                          repairs=SimpleNamespace(status=lambda: {"waiting": [{"drive": "a"}]}))
+    q = JobQueue(app, tmp_path / "q.json")
+    q.set([{"category": "Kids_Boys"}])
+    q.tick()
+    assert not started and "repairs" in q.note
+    app.repairs = SimpleNamespace(status=lambda: {"waiting": []})
+    q.tick()
+    assert started

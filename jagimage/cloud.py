@@ -460,6 +460,9 @@ class Drive:
                           body, f"multipart/related; boundary={boundary}")["id"]
 
 
+ORPHAN_AGE = 3600  # s: a finished photo still without a QC record after this long has lost it
+
+
 class DriveSync:
     """Every minute, uploads finished marketplace JPGs that aren't on Drive yet: as
     <photos folder>/<batch>/<Top__Bottom>/<model>_<pose>.jpg, or for batches with drive_layout "catalogue" in
@@ -473,7 +476,8 @@ class DriveSync:
         self.status = {"uploaded": 0, "pending": 0, "freed": 0, "last_error": None, "last_run": None}
         self.wake = threading.Event()
         self.lock = threading.Lock()
-        self.on_broken = None  # called with (batch folder, key, info) for a half-written JPG (repair.Repairs.add_local)
+        self.on_broken = None  # called with (batch folder, key, info, why) for a photo to make again (repair.Repairs.add_local)
+        self.orphans = []  # (batch folder, key, info) of finished photos whose QC record was lost
 
     @staticmethod
     def _batch(root: Path):
@@ -491,6 +495,7 @@ class DriveSync:
         from . import catalogue, qcagent
 
         rows = []
+        self.orphans = []
         for spec in Path(self.out_dir()).glob("*/spec.json"):
             root = spec.parent
             done_file = root / "_drive.txt"
@@ -507,11 +512,27 @@ class DriveSync:
                     placed.add(f["rel"])
                     if f["key"] not in done and ok(f["src"]):
                         rows.append((root, f["key"], f["src"], f))
+                    elif f["key"] not in done and gated and self._orphan(f["src"]):
+                        self.orphans.append((root, f["key"], f))
             for jpg in sorted(root.glob("m[0-9][0-9][0-9][0-9]/*/*_*x*.jpg")):  # <model>/<Top__Bottom>/<pose>_<w>x<h>.jpg
                 rel = jpg.relative_to(root).as_posix()
                 if rel not in placed and rel not in done and not jpg.parent.name.startswith("_") and JPG_SIZE.search(jpg.name) and ok(jpg):
                     rows.append((root, rel, jpg, None))
         return rows
+
+    @staticmethod
+    def _orphan(jpg: Path) -> bool:
+        """A finished JPG with no QC record for its pose, made over ORPHAN_AGE ago: its record was lost (e.g. the
+        server stopped between writing the photo and its check), so it would never be sent nor leave the disk."""
+        try:
+            if time.time() - jpg.stat().st_mtime < ORPHAN_AGE:
+                return False
+            rows = json.loads((jpg.parent / "qc.json").read_text())
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return jpg.name.rsplit("_", 1)[0] not in rows
 
     def _send(self, root: Path, key: str, jpg: Path, info) -> None:
         if info is None:
@@ -565,7 +586,13 @@ class DriveSync:
             except OSError as exc:
                 self.status["bases_error"] = f"{type(exc).__name__}: {exc}"[:400]
             todo = self.pending()
-            self.status.update(pending=len(todo), last_run=round(time.time()))
+            self.status.update(pending=len(todo), last_run=round(time.time()), unchecked=len(self.orphans))
+            if self.on_broken:  # photos whose QC record was lost: made (and checked) again by the repairs
+                for root, key, info in self.orphans:
+                    try:
+                        self.on_broken(root, key, info, "no QC record")
+                    except Exception:
+                        pass
             sent, skipped, failed = 0, None, None
             from concurrent.futures import ThreadPoolExecutor
 
@@ -583,7 +610,7 @@ class DriveSync:
                     Path(jpg).unlink(missing_ok=True)
                     if self.on_broken:  # made again by itself (repair.Repairs), not only when its batch runs again
                         try:
-                            self.on_broken(root, key, info)
+                            self.on_broken(root, key, info, "half-written on the server")
                         except Exception:
                             pass
                     return row, ("skip", f"broken photo removed, made again next run: {root.name}/{key}"[:300])
