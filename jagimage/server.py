@@ -788,7 +788,9 @@ def make_handler(app: Studio):
                 return self._json(steps)
             if parts == ["api", "disk"]:  # admin: what fills the server's disk, per batch and kind of file
                 self._admin()
-                return self._json({**app.disk(), "data": data_usage(c.data)})
+                st = os.statvfs(app.out)
+                return self._json({**app.disk(), "data": data_usage(c.data),
+                                   "files_free": st.f_favail, "files_total": st.f_files})
             if parts == ["api", "drive", "top"]:  # what is directly in the photos folder (admin: to tidy it)
                 self._admin()
                 return self._json({"items": c.drive.top_items()})

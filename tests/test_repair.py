@@ -183,3 +183,32 @@ def test_the_job_queue_lets_waiting_repairs_go_first(tmp_path):
     app.repairs = SimpleNamespace(status=lambda: {"waiting": []})
     q.tick()
     assert started
+
+
+def test_finished_pairs_small_files_are_folded_into_one(tmp_path):
+    from PIL import Image
+
+    from jagimage.cloud import DriveSync
+
+    root = tmp_path / "B"
+    done = root / "m0001" / "Red__Red"
+    done.mkdir(parents=True)
+    (done / "qc.json").write_text(json.dumps({"front_main": {"check": {"passed": True}}}))
+    Image.new("RGB", (8, 8)).save(done / "front_main_qc.jpg")
+    busy = root / "m0001" / "Navy__Navy"
+    busy.mkdir()
+    (busy / "qc.json").write_text("{}")
+    Image.new("RGB", (8, 8)).save(busy / "front_main_2000x2000.jpg")  # still to send: kept
+    base = root / "m0001" / "_base" / "dark-dark"
+    base.mkdir(parents=True)
+    (base / "front_main.png.archived").write_text("{}")
+    (base / "front_main_base_qc.json").write_text(json.dumps({"ok": True}))
+    (base / "back.png").write_bytes(b"x")  # not archived: its check stays
+    (base / "back_base_qc.json").write_text("{}")
+    assert DriveSync.compact(root) == 4
+    assert not done.exists() and (busy / "qc.json").exists() and (base / "back_base_qc.json").exists()
+    assert not (base / "front_main_base_qc.json").exists() and (base / "front_main.png.archived").exists()
+    rows = [json.loads(x) for x in (root / "_qc_archive.jsonl").read_text().splitlines()]
+    assert {"dir": "m0001/Red__Red", "qc": {"front_main": {"check": {"passed": True}}}} in rows
+    assert {"base": "m0001/_base/dark-dark/front_main_base_qc.json", "qc": {"ok": True}} in rows
+    assert DriveSync.compact(root) == 0

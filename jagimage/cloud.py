@@ -460,6 +460,7 @@ class Drive:
                           body, f"multipart/related; boundary={boundary}")["id"]
 
 
+COMPACT_EVERY = 1800  # s: finished colour pairs' small files are folded into one file per batch this often
 ORPHAN_AGE = 3600  # s: a finished photo still without a QC record after this long has lost it
 
 
@@ -519,6 +520,63 @@ class DriveSync:
                 if rel not in placed and rel not in done and not jpg.parent.name.startswith("_") and JPG_SIZE.search(jpg.name) and ok(jpg):
                     rows.append((root, rel, jpg, None))
         return rows
+
+    @staticmethod
+    def compact(root: Path) -> int:
+        """Folds the small files of finished work into one file per batch (_qc_archive.jsonl): each colour pair
+        folder whose photos have all left the server (only its qc.json and QC marks are there) and each archived
+        base photo's check (<pose>_base_qc.json). The disk has a limited number of files: thousands of models in
+        two fabrics and six styles used them all up (\"No space left on device\" with gigabytes free).
+        Returns how many files were removed."""
+        import os
+
+        from . import studio
+
+        archive = root / "_qc_archive.jsonl"
+        gone = 0
+        for md in sorted(root.glob("m[0-9][0-9][0-9][0-9]")):
+            dirs = [d for d in md.iterdir() if d.is_dir() and not d.name.startswith("_")]
+            rows = []
+            for d in dirs:
+                files = list(d.iterdir())
+                if any(f.name != "qc.json" and not f.name.endswith("_qc.jpg") for f in files):
+                    continue  # a photo is still here (to send, held for review or being made), or prints
+                qc = d / "qc.json"
+                try:
+                    data = json.loads(qc.read_text()) if qc.exists() else {}
+                except (OSError, ValueError):
+                    continue
+                rows.append(({"dir": d.relative_to(root).as_posix(), "qc": data}, files))
+            for base in md.glob("_base/*/*_base_qc.json"):
+                png = base.with_name(base.name[:-len("_base_qc.json")] + ".png")
+                if studio.archived(png) and not png.exists():
+                    try:
+                        rows.append(({"base": base.relative_to(root).as_posix(), "qc": json.loads(base.read_text())}, [base]))
+                    except (OSError, ValueError):
+                        continue
+            if not rows:
+                continue
+            for _, files in rows:  # the QC marks first: they are only pictures, and free room for the archive
+                for f in files:
+                    if f.name.endswith("_qc.jpg"):
+                        f.unlink(missing_ok=True)
+                        gone += 1
+            with open(archive, "a") as fh:
+                fh.writelines(json.dumps(r) + "\n" for r, _ in rows)
+                fh.flush()
+                os.fsync(fh.fileno())
+            for r, files in rows:
+                for f in files:
+                    if f.exists():
+                        f.unlink()
+                        gone += 1
+                if "dir" in r:
+                    try:
+                        (root / r["dir"]).rmdir()
+                        gone += 1
+                    except OSError:
+                        pass
+        return gone
 
     @staticmethod
     def _orphan(jpg: Path) -> bool:
@@ -643,6 +701,15 @@ class DriveSync:
                     self.status["freed"] += self._free(spec_file.parent)
                 except (OSError, ValueError):
                     pass
+            if time.time() - self.status.get("compacted_at", 0) > COMPACT_EVERY:
+                self.status["compacted_at"] = time.time()
+                for spec_file in Path(self.out_dir()).glob("*/spec.json"):
+                    try:
+                        b = self._batch(spec_file.parent)
+                        if b is not None and b.spec.free_after_upload:
+                            self.status["compacted"] = self.status.get("compacted", 0) + self.compact(spec_file.parent)
+                    except (OSError, ValueError) as exc:
+                        self.status["compact_error"] = f"{spec_file.parent.name}: {exc}"[:300]
             self._archive_bases(todo)
             return sent
 

@@ -537,6 +537,7 @@ def test_a_photo_already_on_drive_leaves_the_server_in_a_later_round(tmp_path, s
     root = tmp_path / sp.name
     # put a finished JPG back, as if it had stayed on the server although Drive has all its files
     rel = (root / "_freed.txt").read_text().splitlines()[0]
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)  # its folder may have been folded away meanwhile
     Image.new("RGB", (2000, 2000)).save(root / rel)
     assert (root / rel).exists()
     sync.run_once()
