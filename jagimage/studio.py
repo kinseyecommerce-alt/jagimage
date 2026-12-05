@@ -667,7 +667,8 @@ def account_problem(exc: Exception, provider: Optional[str] = None) -> Optional[
     if "runpod pod unreachable" in text:
         return ("The RunPod pod isn't answering: check it is running in the RunPod console (Pods) and the address "
                 "ends in -8000.proxy.runpod.net, then start again: finished photos are kept.")
-    if "credits are depleted" in text or "insufficient_quota" in text or "billing" in text and "402" in text or "error 402" in text or code == 402:
+    if "credits are depleted" in text or "insufficient_quota" in text or "billing" in text and "402" in text or "error 402" in text \
+            or code == 402 or "hard limit" in text or "billing_hard_limit" in text:
         where = BILLING_PAGES.get(provider) or ", ".join(f"{ENGINE_NAMES[k]}: {v}" for k, v in BILLING_PAGES.items())
         return (f"The {who} account is out of credits or billing isn't set up. Add credits ({where}), then start "
                 "the batch again: finished photos are kept." + said)

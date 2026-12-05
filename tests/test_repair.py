@@ -212,3 +212,18 @@ def test_finished_pairs_small_files_are_folded_into_one(tmp_path):
     assert {"dir": "m0001/Red__Red", "qc": {"front_main": {"check": {"passed": True}}}} in rows
     assert {"base": "m0001/_base/dark-dark/front_main_base_qc.json", "qc": {"ok": True}} in rows
     assert DriveSync.compact(root) == 0
+
+
+def test_a_billing_hard_limit_pauses_the_job_queue(tmp_path):
+    from jagimage import studio
+    from jagimage.server import JobQueue
+
+    assert studio.account_problem(RuntimeError("BadRequestError: Error code: 400 - Billing hard limit has been reached"), "openai")
+    job = SimpleNamespace(id="j", finished=1, error="BadRequestError: Error code: 400 - Billing hard limit has been reached",
+                          batches=[SimpleNamespace(fatal=None)], stopped=False)
+    app = SimpleNamespace(jobs={"j": job}, start=lambda body: None, repairs=None)
+    q = JobQueue(app, tmp_path / "q.json")
+    q.set([{"provider": "openai"}, {"provider": "openai"}])
+    q.current = "j"
+    q.tick()
+    assert q.paused and "credits" in q.note and q.load()["bodies"] == [{"provider": "openai"}, {"provider": "openai"}]

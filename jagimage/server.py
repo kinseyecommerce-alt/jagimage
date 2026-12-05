@@ -445,6 +445,8 @@ class JobQueue:
                 return  # someone else's job is running
             if job is not None:  # it ended
                 fatal = next((b.fatal for b in job.batches if b.fatal), None)
+                if not fatal and job.error:  # an account problem raised outside a batch's own check
+                    fatal = studio.account_problem(RuntimeError(job.error), (q["bodies"][0] if q["bodies"] else {}).get("provider"))
                 if getattr(job, "stopped", False) or fatal:
                     self.paused, self.note = True, ("stopped by a person" if not fatal else f"paused: {fatal}")[:300]
                     self.current = None
