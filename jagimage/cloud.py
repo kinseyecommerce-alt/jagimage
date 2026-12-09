@@ -441,6 +441,12 @@ class Drive:
             self._save()
         return done
 
+    def copy(self, file_id: str, parts: list, name: str) -> str:
+        """A copy of a Drive file (made by Drive itself: nothing is downloaded) in <photos folder>/<parts>/<name>."""
+        parent = self.folder_id(parts)
+        return self._call("POST", f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}/copy?fields=id&supportsAllDrives=true",
+                          json.dumps({"name": name, "parents": [parent]}).encode())["id"]
+
     def upload(self, local: Path, parts: list, name: str, root: str = "") -> str:
         """Upload a photo into its folder; a photo of the same name there (an earlier recolour) is replaced.
         root: the folders start in this Drive folder (by id) instead of the photos folder."""
@@ -1338,6 +1344,18 @@ class Cloud:
                 except Exception:
                     pass
             threading.Thread(target=later, daemon=True, name="white-resume").start()
+        self.copy_jobs = {}  # id -> copyjob.CopyJob (some models' photos copied to a folder of their own)
+        if (self.data / "copy_job.json").exists():  # a copy job from before a restart: carry on in a minute
+
+            def copy_later():
+                time.sleep(60)
+                try:
+                    from . import copyjob
+                    if self.drive.can_read:
+                        copyjob.resume(self.drive, self.data, self.copy_jobs)
+                except Exception:
+                    pass
+            threading.Thread(target=copy_later, daemon=True, name="copy-resume").start()
         self.listing_jobs = {}  # id -> ListingJob, this session
         self.inventory = {}  # what is in the photos folder on Drive (admin check), filled by POST /api/drive/inventory
         self.oauth_states = {}

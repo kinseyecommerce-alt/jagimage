@@ -227,3 +227,36 @@ def test_a_billing_hard_limit_pauses_the_job_queue(tmp_path):
     q.current = "j"
     q.tick()
     assert q.paused and "credits" in q.note and q.load()["bodies"] == [{"provider": "openai"}, {"provider": "openai"}]
+
+
+def test_a_copy_job_copies_only_the_chosen_models_and_skips_copies_already_there(tmp_path):
+    import time
+
+    from jagimage import copyjob
+
+    class FakeDrive:
+        def __init__(self):
+            self.trees = {"Pure Cotton/Girls": [
+                {"id": "a", "name": "m0072_front.jpg", "path": ["Red", "Co-ords", "Full sleeve set"]},
+                {"id": "b", "name": "m0251_back.jpg", "path": ["Red", "Full sleeve"]},
+                {"id": "c", "name": "m0252_front.jpg", "path": ["Red", "Full sleeve"]},  # a later model: not copied
+                {"id": "d", "name": "m0071_front.jpg", "path": ["Navy", "Full sleeve"]}],
+                "First 180/Pure Cotton/Girls": [{"id": "x", "name": "m0251_back.jpg", "path": ["Red", "Full sleeve"]}]}
+            self.copies = []
+
+        def folder_id(self, parts):
+            return "/".join(parts)
+
+        def list_tree(self, folder, depth=7, limit=0):
+            return self.trees.get(folder, [])
+
+        def copy(self, file_id, parts, name):
+            self.copies.append(("/".join(parts), name, file_id))
+
+    drive, jobs = FakeDrive(), {}
+    job = copyjob.start(drive, tmp_path, jobs, [{"path": "Pure Cotton/Girls", "from": 72, "to": 251}], "First 180")
+    assert (tmp_path / "copy_job.json").exists()
+    job.thread.join(5)
+    assert drive.copies == [("First 180/Pure Cotton/Girls/Red/Co-ords/Full sleeve set", "m0072_front.jpg", "a")]
+    assert job.counts == {"photos": 2, "copied": 1, "skipped": 1, "errors": 0} and job.stage == "done"
+    assert not (tmp_path / "copy_job.json").exists()

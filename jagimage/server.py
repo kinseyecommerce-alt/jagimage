@@ -846,6 +846,8 @@ def make_handler(app: Studio):
             if parts == ["api", "white"]:  # the white-background jobs of this session, newest first
                 jobs = sorted((j.status() for j in c.white_jobs.values()), key=lambda j: (not j["running"], j["elapsed"]))
                 return self._json({"jobs": jobs, "waiting": c.white_queue.paths()})
+            if parts == ["api", "copy"]:  # copy jobs (some models' photos copied to a folder of their own)
+                return self._json({"jobs": [j.status() for j in c.copy_jobs.values()]})
             if parts == ["api", "repairs"]:  # damaged photos being made again
                 rep = getattr(app, "repairs", None)
                 return self._json(rep.status() if rep else {"waiting": [], "working": [], "done": [], "failed": []})
@@ -1056,6 +1058,20 @@ def make_handler(app: Studio):
                 # one folder, or several separated by ";" or new lines: done one after another
                 paths = [p for p in re.split(r"[;\n]+", str(body.get("path") or "")) if p.strip()]
                 job = c.white_queue.start(paths, limit=body.get("limit") or 0)
+                return self._json(job.status())
+            if parts == ["api", "copy", "start"]:  # admin: {"sources": [{"path", "from", "to"}], "to": "First 180"}
+                self._admin()
+                from . import copyjob
+                if not c.drive.can_read:
+                    raise ValueError("Connect Google Drive with permission to read folders first")
+                return self._json(copyjob.start(c.drive, c.data, c.copy_jobs, body.get("sources") or [], body.get("to") or "").status())
+            if len(parts) == 4 and parts[:2] == ["api", "copy"] and parts[3] == "stop":
+                self._admin()
+                job = c.copy_jobs.get(parts[2])
+                if not job:
+                    return self._json({"error": "no such job"}, 404)
+                job.stop.set()
+                (c.data / "copy_job.json").unlink(missing_ok=True)
                 return self._json(job.status())
             if parts == ["api", "repairs"]:  # admin: photos on Drive to make again, by path under the photos folder
                 self._admin()
